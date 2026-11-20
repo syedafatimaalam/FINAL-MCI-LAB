@@ -57,14 +57,14 @@ typedef struct {
 #define FILTER_ALPHA 0.98f
 
 // ===== PD CONTROLLER =====
-#define KP 30.0f
-#define KD 0.5f
+#define KP 50.0f
+#define KD 0.0f
 
-#define MAX_PWM 350
-#define MIN_PWM 0
+#define MAX_PWM 999
+#define MIN_PWM 300
 
 #define ANGLE_DEADBAND 0.5f
-#define SAFETY_ANGLE 25.0f
+// #define SAFETY_ANGLE 180.0f
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -84,12 +84,9 @@ UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
 static LSM_Data sensor = {0};
-static float x_dps = 0.0f, y_dps = 0.0f, z_dps = 0.0f;
-static float gyro_x_bias = 0.0f;
-static float gyro_angle = 0.0f;
+static float y_dps = 0.0f;
 static float filtered_angle = 0.0f;
 static float acc_angle = 0.0f;
-static char uart_buf[128];
 static float gyro_y_bias = 0.0f;
 static float target_angle = 0.0f;
 static int16_t motor_pwm = 0;
@@ -110,34 +107,6 @@ static void MX_TIM4_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-  uint8_t gyro_read_register(uint8_t reg)
-{
-    uint8_t tx[2] = {
-        (uint8_t)(reg | 0x80),
-        0x00
-    };
-
-    uint8_t rx[2] = {0};
-
-    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_RESET);
-
-    HAL_StatusTypeDef status = HAL_SPI_TransmitReceive(
-        &hspi1,
-        tx,
-        rx,
-        2,
-        100
-    );
-
-    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_SET);
-
-    if (status != HAL_OK)
-    {
-        return 0x00;
-    }
-
-    return rx[1];
-}
   static HAL_StatusTypeDef Init_LSM(void)
   {
       uint8_t config = 0x67;  // 200 Hz, all axes enabled, normal mode
@@ -160,7 +129,7 @@ static void MX_TIM4_Init(void);
       uint8_t data[6];
       // Bit 7 requests sequential register-address increment.
       if (HAL_I2C_Mem_Read(&hi2c1, LSM303_ADDR, OUT_X_L_A | 0x80U,
-                          I2C_MEMADD_SIZE_8BIT, data, 6, 100) != HAL_OK)
+                          I2C_MEMADD_SIZE_8BIT, data, 6, 3) != HAL_OK)
           return HAL_ERROR;
 
       int16_t raw_x = (int16_t)(((uint16_t)data[1] << 8) | data[0]);
@@ -179,32 +148,6 @@ static void MX_TIM4_Init(void);
       return HAL_OK;
   }
 
-  static HAL_StatusTypeDef Offset_LSM(LSM_Data *s)
-  {
-      float sx = 0, sy = 0, sz = 0;
-      const int samples = 20;
-      s->offset_x = s->offset_y = s->offset_z = 0.0f;
-
-      for (int i = 0; i < samples; ++i)
-      {
-          if (Read_LSM(s) != HAL_OK)
-              return HAL_ERROR;
-          sx += s->ax;
-          sy += s->ay;
-          sz += s->az;
-          HAL_Delay(20);
-      }
-      // Calibrate only while the board is flat and motionless.
-      s->offset_x = sx / samples;
-      s->offset_y = sy / samples;
-      float avg_z = sz / samples;
-      s->offset_z = avg_z - ((avg_z >= 0.0f) ? 1.0f : -1.0f);
-      return HAL_OK;
-  }
-
-  
-
-// Lab 8 SPI gyroscope functions, adapted for compact 6-byte reads.
 static HAL_StatusTypeDef gyro_write_register(uint8_t reg, uint8_t value)
 {
     uint8_t tx[2] = {reg, value};
@@ -214,51 +157,21 @@ static HAL_StatusTypeDef gyro_write_register(uint8_t reg, uint8_t value)
     return rc;
 }
 
-static HAL_StatusTypeDef gyro_read_xyz(void)
+static HAL_StatusTypeDef gyro_read_y(void)
 {
-    // Read X-axis
-    uint8_t x_low  = gyro_read_register(0x28);
-    uint8_t x_high = gyro_read_register(0x29);
+    uint8_t tx[3] = {0x2AU | 0xC0U, 0, 0};
+    uint8_t rx[3] = {0};
 
-    // Read Y-axis
-    uint8_t y_low  = gyro_read_register(0x2A);
-    uint8_t y_high = gyro_read_register(0x2B);
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_RESET);
+    HAL_StatusTypeDef status = HAL_SPI_TransmitReceive(&hspi1, tx, rx, 3, 3);
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, GPIO_PIN_SET);
 
-    // Read Z-axis
-    uint8_t z_low  = gyro_read_register(0x2C);
-    uint8_t z_high = gyro_read_register(0x2D);
-
-    // Combine bytes
-    int16_t raw_x = (int16_t)(
-        ((uint16_t)x_high << 8) | x_low
-    );
-
-    int16_t raw_y = (int16_t)(
-        ((uint16_t)y_high << 8) | y_low
-    );
-
-    int16_t raw_z = (int16_t)(
-        ((uint16_t)z_high << 8) | z_low
-    );
-
-    // Convert to degrees per second
-    x_dps = raw_x * GYRO_SENSITIVITY;
-    y_dps = raw_y * GYRO_SENSITIVITY;
-    z_dps = raw_z * GYRO_SENSITIVITY;
-
-    return HAL_OK;
-}
-
-static HAL_StatusTypeDef calibrate_gyro_x(void)
-{
-    float sum = 0.0f;
-    for (unsigned i = 0; i < 100; ++i) {
-        if (gyro_read_xyz() != HAL_OK) return HAL_ERROR;
-        sum += x_dps;
-        HAL_Delay(10);
+    if (status == HAL_OK)
+    {
+        int16_t raw = (int16_t)(((uint16_t)rx[2] << 8) | rx[1]);
+        y_dps = raw * GYRO_SENSITIVITY;
     }
-    gyro_x_bias = sum / 100.0f;
-    return HAL_OK;
+    return status;
 }
 
 static HAL_StatusTypeDef calibrate_gyro_y(void)
@@ -267,7 +180,7 @@ static HAL_StatusTypeDef calibrate_gyro_y(void)
 
     for (unsigned i = 0; i < 100; i++)
     {
-        if (gyro_read_xyz() != HAL_OK)
+        if (gyro_read_y() != HAL_OK)
         {
             return HAL_ERROR;
         }
@@ -282,53 +195,6 @@ static HAL_StatusTypeDef calibrate_gyro_y(void)
     return HAL_OK;
 }
 
-
-// static void print_angles(void)
-// {
-//     int n = snprintf(
-//         uart_buf,
-//         sizeof(uart_buf),
-//         "%.2f,%.2f,%.2f\r\n",
-//         (double)acc_angle,
-//         (double)gyro_angle,
-//         (double)filtered_angle
-//     );
-
-//     if (n > 0 && n < (int)sizeof(uart_buf))
-//     {
-//         HAL_UART_Transmit(
-//             &huart1,
-//             (uint8_t *)uart_buf,
-//             (uint16_t)n,
-//             100
-//         );
-//     }
-// }
-
-static void print_angles(void)
-{
-    float gy = -(y_dps - gyro_y_bias);
-
-    int n = snprintf(
-    uart_buf,
-    sizeof(uart_buf),
-    "Target: %.2f | Angle: %.2f | Gyro: %.2f | PWM: %d\r\n",
-    (double)target_angle,
-    (double)filtered_angle,
-    (double)gy,
-    (int)motor_pwm
-);
-
-    if (n > 0 && n < (int)sizeof(uart_buf))
-    {
-        HAL_UART_Transmit(
-            &huart1,
-            (uint8_t *)uart_buf,
-            (uint16_t)n,
-            100
-        );
-    }
-}
 
 void Motor_Control(int16_t pwm)
 {
@@ -440,12 +306,14 @@ if (Init_LSM() != HAL_OK)
 }
 
 // Initialize gyroscope
-if (gyro_write_register(GYRO_CTRL_REG1, 0x8F) != HAL_OK)
+if (gyro_write_register(GYRO_CTRL_REG1, 0x8F) != HAL_OK ||
+    gyro_write_register(0x23U, 0x80U) != HAL_OK)
 {
     Error_Handler();
 }
 
-HAL_Delay(100);
+HAL_Delay(10);
+HAL_Delay(200);
 
 // Temporary: skip flat-board accelerometer offset calibration
 sensor.offset_x = 0.0f;
@@ -466,7 +334,6 @@ if (Read_LSM(&sensor) != HAL_OK)
 acc_angle = sensor.pitch;
 
 filtered_angle = acc_angle;
-gyro_angle = acc_angle;
 
 // ===== AUTOMATIC UPRIGHT REFERENCE =====
 // Robot must be upright and stationary during startup.
@@ -491,145 +358,34 @@ target_angle = angle_sum / 100.0f;
 // Initialize filter at the reference angle
 acc_angle = target_angle;
 filtered_angle = target_angle;
-gyro_angle = target_angle;
 
-// Sampling variables
-uint32_t last_sample_ms = HAL_GetTick();
-uint32_t next_sample_ms = last_sample_ms + LOOP_PERIOD_MS;
-
-unsigned print_counter = 0;
-
-HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_3);
-HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_4);
-
-motor_pwm = 0;
-Motor_Control(0);
-
-/* USER CODE END 2 */
-
-  /* Infinite loop */
-  /* USER CODE BEGIN WHILE */
-  while (1)
-  {
-    /* USER CODE END WHILE */
-
-    /* USER CODE BEGIN 3 */
-    uint32_t now = HAL_GetTick();
-
-    if ((int32_t)(now - next_sample_ms) >= 0)
-    {
-        // Calculate elapsed time
-        float dt = (now - last_sample_ms) * 0.001f;
-
-        last_sample_ms = now;
-
-        next_sample_ms += LOOP_PERIOD_MS;
-
-        if ((int32_t)(now - next_sample_ms) >= 0)
-        {
-            next_sample_ms = now + LOOP_PERIOD_MS;
-        }
-
-        // Read accelerometer and gyroscope
-        if (Read_LSM(&sensor) != HAL_OK ||
-            gyro_read_xyz() != HAL_OK)
-        {
-            Error_Handler();
-        }
-
-        // Accelerometer tilt angle
-        acc_angle = sensor.pitch;
-
-        // Remove gyroscope bias
-        float gy = -(y_dps - gyro_y_bias);
-        gyro_angle += gy * dt;
-
-        filtered_angle = FILTER_ALPHA * (filtered_angle + gy * dt)+ (1.0f - FILTER_ALPHA) * acc_angle;
-
-        // Print every 10 samples
-        if (++print_counter >= 10U)
-        {
-            print_counter = 0;
-            print_angles();
-        }
-
-// ===== PD BALANCING CONTROLLER =====
-
-float error = target_angle - filtered_angle;
-float control = KP * error - KD * gy;
-
-if (fabsf(error) > SAFETY_ANGLE ||
-    fabsf(error) < ANGLE_DEADBAND)
-{
-    motor_pwm = 0;
     Motor_Control(0);
-}
-else
-{
-    int16_t pwm = (int16_t)control;
+    if (HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_3) != HAL_OK ||
+        HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_4) != HAL_OK)
+    {
+        Error_Handler();
+    }
 
-    // Limit maximum PWM
-    if (pwm > MAX_PWM)  pwm = MAX_PWM;
-    if (pwm < -MAX_PWM) pwm = -MAX_PWM;
+    // SysTick must preempt TIM2 for the sensor transfer timeouts.
+    HAL_NVIC_SetPriority(SysTick_IRQn, 0, 0);
+    HAL_NVIC_SetPriority(TIM2_IRQn, 2, 0);
+    __HAL_TIM_SET_COUNTER(&htim2, 0);
+    __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
+    if (HAL_TIM_Base_Start_IT(&htim2) != HAL_OK)
+    {
+        Error_Handler();
+    }
 
-    // Minimum effective PWM
-    if (pwm > 0 && pwm < 300)
-        pwm = 300;
-    else if (pwm < 0 && pwm > -300)
-        pwm = -300;
+    /* USER CODE END 2 */
 
-    // Keep the sign that passed your direction test
-    //motor_pwm = -pwm;
-Motor_Control(pwm);
-}
-
-// ===== MOTOR PWM TEST =====
-
-// Motor_Control(300);
-// HAL_Delay(1000);
-
-// Motor_Control(0);
-// HAL_Delay(2000);
-  }
-    // if (gyro_read_xyz() == HAL_OK)
-    // {
-    //     int len = snprintf(
-    //         uart_buf,
-    //         sizeof(uart_buf),
-    //         "%.2f,%.2f,%.2f\r\n",
-    //         (double)x_dps,
-    //         (double)y_dps,
-    //         (double)z_dps
-    //     );
-
-    //     if (len > 0 && len < sizeof(uart_buf))
-    //     {
-    //         HAL_UART_Transmit(
-    //             &huart1,
-    //             (uint8_t *)uart_buf,
-    //             (uint16_t)len,
-    //             100
-    //         );
-    //     }
-    // }
-  
-    // // Toggle LD3 (PE9)
-    // HAL_GPIO_TogglePin(GPIOE, GPIO_PIN_9);
-
-    // // UART test
-    // const char msg[] = "HELLO STM32\r\n";
-
-    // HAL_UART_Transmit(
-    //     &huart1,
-    //     (uint8_t *)msg,
-    //     sizeof(msg) - 1,
-    //     100
-    // );
-
-    // HAL_Delay(500);
-
-}
-  /* USER CODE END 3 */
+    /* USER CODE BEGIN WHILE */
+    while (1)
+    {
+        /* USER CODE END WHILE */
+        /* USER CODE BEGIN 3 */
+        __WFI();
+    }
+    /* USER CODE END 3 */
 }
 
 /**
@@ -970,6 +726,52 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+    if (htim->Instance != TIM2)
+    {
+        return;
+    }
+
+    if (Read_LSM(&sensor) != HAL_OK || gyro_read_y() != HAL_OK)
+    {
+        Error_Handler();
+        return;
+    }
+
+    const float dt = LOOP_PERIOD_MS * 0.001f;
+    float gy = -(y_dps - gyro_y_bias);
+    acc_angle = sensor.pitch;
+    filtered_angle = FILTER_ALPHA * (filtered_angle + gy * dt)
+                     + (1.0f - FILTER_ALPHA) * acc_angle;
+
+    float error = target_angle - filtered_angle;
+    // motor_pwm = 0;
+    // if (fabsf(error) <= SAFETY_ANGLE && fabsf(error) >= ANGLE_DEADBAND)
+    // {
+    //     float control = KP * error + KD * gy;
+    //     control = fmaxf(-MAX_PWM, fminf(MAX_PWM, control));
+    //     motor_pwm = (int16_t)control;
+
+    //     if (motor_pwm > 0 && motor_pwm < MIN_PWM)
+    //     {
+    //         motor_pwm = MIN_PWM;
+    //     }
+    //     else if (motor_pwm < 0 && motor_pwm > -MIN_PWM)
+    //     {
+    //         motor_pwm = -MIN_PWM;
+    //     }
+    // }
+
+    if (__HAL_TIM_GET_FLAG(htim, TIM_FLAG_UPDATE))
+    {
+        Error_Handler();
+        return;
+    }
+
+    Motor_Control(-motor_pwm);
+}
+
 
 /* USER CODE END 4 */
 
@@ -981,9 +783,11 @@ void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
 
-  // Stop both motors
-  __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, 0);
-  __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_4, 0);
+  if (htim4.Instance == TIM4)
+  {
+      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, 0);
+      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_4, 0);
+  }
 
   // Set all motor direction pins LOW
   HAL_GPIO_WritePin(GPIOB,
