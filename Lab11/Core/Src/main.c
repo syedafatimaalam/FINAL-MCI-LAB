@@ -31,9 +31,9 @@
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
 typedef struct {
-    float ax, ay, az;
-    float offset_x, offset_y, offset_z;
-    float roll, pitch;
+    float ax, ay, az; //ACCELEROMETER
+    float offset_x, offset_y, offset_z; 
+    float roll, pitch; 
 } LSM_Data;
 /* USER CODE END PTD */
 
@@ -57,11 +57,13 @@ typedef struct {
 #define FILTER_ALPHA 0.98f
 
 // ===== PD CONTROLLER =====
-#define KP 50.0f
-#define KD 0.0f
+#define KP 80.0f //60
+#define KD 0.0f //0.25
+#define KI 0.0f
 
 #define MAX_PWM 999
 #define MIN_PWM 300
+#define SAFETY_ANGLE 25.0f
 
 #define ANGLE_DEADBAND 0.5f
 // #define SAFETY_ANGLE 180.0f
@@ -90,6 +92,7 @@ static float acc_angle = 0.0f;
 static float gyro_y_bias = 0.0f;
 static float target_angle = 0.0f;
 static int16_t motor_pwm = 0;
+static volatile uint8_t balance_due;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -101,6 +104,7 @@ static void MX_TIM2_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_TIM4_Init(void);
 /* USER CODE BEGIN PFP */
+static void Balance_Update(void);
 
 /* USER CODE END PFP */
 
@@ -178,7 +182,7 @@ static HAL_StatusTypeDef calibrate_gyro_y(void)
 {
     float sum = 0.0f;
 
-    for (unsigned i = 0; i < 100; i++)
+    for (unsigned i = 0; i < 500; i++)
     {
         if (gyro_read_y() != HAL_OK)
         {
@@ -190,7 +194,7 @@ static HAL_StatusTypeDef calibrate_gyro_y(void)
         HAL_Delay(10);
     }
 
-    gyro_y_bias = sum / 100.0f;
+    gyro_y_bias = sum / 500.0f;
 
     return HAL_OK;
 }
@@ -259,7 +263,7 @@ int main(void)
   /* MCU Configuration--------------------------------------------------------*/
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
-  HAL_Init();
+     HAL_Init();
 
   /* USER CODE BEGIN Init */
 
@@ -281,6 +285,31 @@ int main(void)
   MX_USART1_UART_Init();
   MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
+  Motor_Control(0);
+
+if (HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_3) != HAL_OK ||
+    HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_4) != HAL_OK)
+{
+    Error_Handler();
+}
+
+HAL_Delay(1000);
+
+Motor_Control(350);
+HAL_Delay(1000);
+
+Motor_Control(0);
+HAL_Delay(1000);
+
+Motor_Control(-350);
+HAL_Delay(1000);
+
+Motor_Control(0);
+
+while (1)
+{
+    HAL_Delay(100);
+}
 HAL_Delay(100);
 
 // Check accelerometer
@@ -366,7 +395,7 @@ filtered_angle = target_angle;
         Error_Handler();
     }
 
-    // SysTick must preempt TIM2 for the sensor transfer timeouts.
+    // Set interrupt priorities before starting the control timer.
     HAL_NVIC_SetPriority(SysTick_IRQn, 0, 0);
     HAL_NVIC_SetPriority(TIM2_IRQn, 2, 0);
     __HAL_TIM_SET_COUNTER(&htim2, 0);
@@ -383,7 +412,19 @@ filtered_angle = target_angle;
     {
         /* USER CODE END WHILE */
         /* USER CODE BEGIN 3 */
-        __WFI();
+        // Make the flag check and sleep atomic. A pending interrupt wakes WFI.
+        __disable_irq();
+        if (balance_due == 0U)
+        {
+            __DSB();
+            __WFI();
+            __enable_irq();
+            continue;
+        }
+        balance_due = 0U;
+        __enable_irq();
+
+        Balance_Update();
     }
     /* USER CODE END 3 */
 }
@@ -728,11 +769,14 @@ static void MX_GPIO_Init(void)
 /* USER CODE BEGIN 4 */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    if (htim->Instance != TIM2)
+    if (htim->Instance == TIM2)
     {
-        return;
+        balance_due = 1U;
     }
+}
 
+static void Balance_Update(void)
+{
     if (Read_LSM(&sensor) != HAL_OK || gyro_read_y() != HAL_OK)
     {
         Error_Handler();
@@ -746,24 +790,16 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
                      + (1.0f - FILTER_ALPHA) * acc_angle;
 
     float error = target_angle - filtered_angle;
-    // motor_pwm = 0;
-    // if (fabsf(error) <= SAFETY_ANGLE && fabsf(error) >= ANGLE_DEADBAND)
-    // {
-    //     float control = KP * error + KD * gy;
-    //     control = fmaxf(-MAX_PWM, fminf(MAX_PWM, control));
-    //     motor_pwm = (int16_t)control;
+    motor_pwm = 0;
 
-    //     if (motor_pwm > 0 && motor_pwm < MIN_PWM)
-    //     {
-    //         motor_pwm = MIN_PWM;
-    //     }
-    //     else if (motor_pwm < 0 && motor_pwm > -MIN_PWM)
-    //     {
-    //         motor_pwm = -MIN_PWM;
-    //     }
-    // }
+    if (fabsf(error) <= SAFETY_ANGLE && fabsf(error) >= ANGLE_DEADBAND)
+    {
+        float control = KP * error - KD * gy;
+        motor_pwm = (int16_t)fmaxf(-350.0f, fminf(350.0f, control));
+    }
 
-    if (__HAL_TIM_GET_FLAG(htim, TIM_FLAG_UPDATE))
+    // A new tick before this update finishes means we missed the deadline.
+    if (balance_due != 0U)
     {
         Error_Handler();
         return;
@@ -771,7 +807,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
     Motor_Control(-motor_pwm);
 }
-
 
 /* USER CODE END 4 */
 
