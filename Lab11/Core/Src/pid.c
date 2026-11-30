@@ -2,10 +2,10 @@
 #include <math.h>
 
 #define KP 40.0f
-#define KD 0.0f
+#define KD 1.9f
 
-#define MAX_PWM 600
-#define MIN_PWM 80
+#define MAX_PWM 350
+#define MIN_PWM 40
 
 #define ANGLE_DEADBAND 0.2f
 #define RATE_DEADBAND 2.0f

@@ -81,6 +81,7 @@ static void MX_TIM4_Init(void);
   * @brief  The application entry point.
   * @retval int
   */
+
 int main(void)
 {
 
@@ -91,7 +92,7 @@ int main(void)
   /* MCU Configuration--------------------------------------------------------*/
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
-  HAL_Init();
+    HAL_Init();
 
   /* USER CODE BEGIN Init */
 
@@ -124,7 +125,7 @@ int main(void)
         /* USER CODE BEGIN 3 */
         //__WFI();
 
-        char buffer[128];
+    char buffer[128];
 
     float acc, gyro, filtered, target;
 
@@ -153,6 +154,40 @@ int main(void)
     }
     /* USER CODE END 3 */
 }
+
+// int main(void)
+// {
+//     HAL_Init();
+//     SystemClock_Config();
+
+//     MX_GPIO_Init();
+//     MX_TIM4_Init();
+
+//     // Start PWM only once
+//     if (Motor_Start() != HAL_OK)
+//     {
+//         Error_Handler();
+//     }
+
+//     while (1)
+//     {
+//         // Forward direction
+//         Motor_Control(300);
+//         HAL_Delay(1000);
+
+//         // Stop
+//         Motor_Control(0);
+//         HAL_Delay(3000);
+
+//         // Reverse direction
+//         Motor_Control(-300);
+//         HAL_Delay(1000);
+
+//         // Stop
+//         Motor_Control(0);
+//         HAL_Delay(3000);
+//     }
+// }
 
 /**
   * @brief System Clock Configuration

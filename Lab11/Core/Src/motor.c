@@ -1,5 +1,5 @@
 #include "motor.h"
-#define MAX_PWM 300
+#define MAX_PWM 350
 extern TIM_HandleTypeDef htim4;
 void Motor_Control(int16_t pwm)
 {
