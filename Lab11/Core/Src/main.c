@@ -155,40 +155,6 @@ int main(void)
     /* USER CODE END 3 */
 }
 
-// int main(void)
-// {
-//     HAL_Init();
-//     SystemClock_Config();
-
-//     MX_GPIO_Init();
-//     MX_TIM4_Init();
-
-//     // Start PWM only once
-//     if (Motor_Start() != HAL_OK)
-//     {
-//         Error_Handler();
-//     }
-
-//     while (1)
-//     {
-//         // Forward direction
-//         Motor_Control(300);
-//         HAL_Delay(1000);
-
-//         // Stop
-//         Motor_Control(0);
-//         HAL_Delay(3000);
-
-//         // Reverse direction
-//         Motor_Control(-300);
-//         HAL_Delay(1000);
-
-//         // Stop
-//         Motor_Control(0);
-//         HAL_Delay(3000);
-//     }
-// }
-
 /**
   * @brief System Clock Configuration
   * @retval None
