@@ -50,6 +50,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/angle_estimation.c
     Core/Src/pid.c
     Core/Src/robot.c
+    Core/Src/qtr.c
 )
 
 # Add include paths
