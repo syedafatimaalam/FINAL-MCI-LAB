@@ -19,8 +19,6 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "usb_device.h"
-#include <stdio.h>
-#include <string.h>
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -54,10 +52,6 @@ TIM_HandleTypeDef htim4;
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
-extern volatile float debug_acc;
-extern volatile float debug_gyro_angle;
-extern volatile float debug_angle;
-extern volatile float debug_target;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -123,34 +117,7 @@ int main(void)
     {
         /* USER CODE END WHILE */
         /* USER CODE BEGIN 3 */
-        //__WFI();
-
-    char buffer[128];
-
-    float acc, gyro, filtered, target;
-
-    // Take a consistent snapshot
-    __disable_irq();
-
-    acc = debug_acc;
-    gyro = debug_gyro_angle;
-    filtered = debug_angle;
-    target = debug_target;
-
-    __enable_irq();
-
-    int len = snprintf(buffer, sizeof(buffer),
-                       "%.3f,%.3f,%.3f,%.3f\r\n",
-                       acc, gyro, filtered, target);
-
-    if (len > 0 && len < sizeof(buffer))
-    {
-        HAL_UART_Transmit(&huart1,
-                         (uint8_t *)buffer,
-                         len, 20);
-    }
-
-    HAL_Delay(20);
+        __WFI();
     }
     /* USER CODE END 3 */
 }
