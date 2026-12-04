@@ -26,6 +26,9 @@
 #include "robot.h"
 #include "motor.h"
 #include "qtr.h"
+#include "pid.h"
+#include <stdio.h>
+#include <math.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -59,6 +62,23 @@ UART_HandleTypeDef huart1;
 
 volatile float line_error = 0.0f;
 
+/* TIM2 schedules the foreground control loop every 10 ms. */
+volatile uint8_t control_flag = 0U;
+volatile uint32_t control_overruns = 0U;
+
+
+/* Plotting telemetry: USART1, 20 samples/s, nonblocking foreground TX. */
+extern volatile float debug_target, debug_acc, debug_angle;
+extern volatile float debug_gyro_angle, debug_rate, debug_error;
+extern volatile float forward_lean, debug_applied_lean;
+extern volatile int16_t debug_pwm;
+extern volatile uint8_t debug_fallen;
+
+volatile uint32_t telemetry_dropped = 0U;
+static char plot_buffer[256];
+static uint16_t plot_length = 0U, plot_position = 0U;
+static uint8_t plot_counter = 0U;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -75,6 +95,64 @@ static void MX_TIM4_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+
+
+/* Invalid values use a sentinel, decoded as NaN by Python. */
+static long Plot_Scale(float value)
+{
+    if (!isfinite(value) || fabsf(value) > 2000000.0f)
+        return -2147483647L;
+    return (long)(value * 1000.0f);
+}
+
+static void Plot_Queue(void)
+{
+    if (plot_position < plot_length)
+    {
+        telemetry_dropped++;
+        return;
+    }
+
+    int length = snprintf(plot_buffer, sizeof(plot_buffer),
+        "%lu,%ld,%ld,%ld,%ld,%ld,%ld,%d,"
+        "%ld,%ld,%ld,%ld,%ld,%ld,%u,%lu,%lu\r\n",
+        (unsigned long)HAL_GetTick(),
+        Plot_Scale(debug_target),
+        Plot_Scale(debug_acc),
+        Plot_Scale(debug_gyro_angle),
+        Plot_Scale(debug_angle),
+        Plot_Scale(debug_rate),
+        Plot_Scale(debug_error),
+        (int)debug_pwm,
+        Plot_Scale(debug_p_term),
+        Plot_Scale(debug_i_term),
+        Plot_Scale(debug_d_term),
+        Plot_Scale(debug_integral),
+        Plot_Scale(forward_lean),
+        Plot_Scale(debug_applied_lean),
+        (unsigned int)debug_fallen,
+        (unsigned long)control_overruns,
+        (unsigned long)telemetry_dropped);
+
+    if (length <= 0 || length >= (int)sizeof(plot_buffer))
+    {
+        telemetry_dropped++;
+        return;
+    }
+    plot_position = 0U;
+    plot_length = (uint16_t)length;
+}
+
+/* Send at most one byte when the UART is ready; never wait for TX.
+   USART1 must be reserved for this telemetry stream. */
+static void Plot_Service(void)
+{
+    if (plot_position < plot_length &&
+        __HAL_UART_GET_FLAG(&huart1, UART_FLAG_TXE))
+    {
+        huart1.Instance->TDR = (uint8_t)plot_buffer[plot_position++];
+    }
+}
 
 /* USER CODE END 0 */
 
@@ -125,7 +203,37 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-        __WFI();
+        /* Atomically consume the pending timer event. */
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        uint8_t run_control = control_flag;
+        control_flag = 0U;
+        __set_PRIMASK(primask);
+
+        if (run_control)
+        {
+            /* All sensor, filter, PID and motor work runs here. */
+            Robot_Update(&htim2);
+
+            /* Check the entire update, including early-return paths. */
+            if (control_flag || __HAL_TIM_GET_FLAG(&htim2, TIM_FLAG_UPDATE))
+            {
+                control_overruns++;
+                Error_Handler();
+            }
+
+            if (++plot_counter >= 5U)
+            {
+                plot_counter = 0U;
+                Plot_Queue();
+            }
+        }
+
+        /* Control always has priority over telemetry transmission. */
+        if (!control_flag)
+        {
+            Plot_Service();
+        }
     }
   /* USER CODE END 3 */
 }
@@ -477,7 +585,11 @@ static void MX_GPIO_Init(void)
 /* USER CODE BEGIN 4 */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    if (htim->Instance == TIM2) Robot_Update(htim);
+    if (htim->Instance == TIM2)
+    {
+        /* Scheduling only: no sensor or control calculations in ISR. */
+        control_flag = 1U;
+    }
 }
 /* USER CODE END 4 */
 

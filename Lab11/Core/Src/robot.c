@@ -19,7 +19,7 @@
 /* Forward movement configuration */
 
 #define WALK_DELAY_TICKS  200U
-#define WALK_LEAN         10.0f
+#define WALK_LEAN         8.0f //8
 #define WALK_RAMP_RATE    2.0f
 #define WALK_SIGN         1.0f
 
@@ -54,6 +54,8 @@ volatile int16_t forward_pwm = 0;
 
 extern TIM_HandleTypeDef htim2;
 extern TIM_HandleTypeDef htim4;
+extern volatile uint8_t control_flag;
+extern volatile uint32_t control_overruns;
 
 static LSM_Data sensor = {0};
 
@@ -492,9 +494,10 @@ void Robot_Update(TIM_HandleTypeDef *htim)
        CHECK TIMER OVERRUN
        ==================================== */
 
-    if (__HAL_TIM_GET_FLAG(htim,
-                          TIM_FLAG_UPDATE))
+    /* The ISR may already have cleared UIF, so also check its flag. */
+    if (control_flag || __HAL_TIM_GET_FLAG(htim, TIM_FLAG_UPDATE))
     {
+        control_overruns++;
         debug_pwm = 0;
 
         Reset_Movement();
