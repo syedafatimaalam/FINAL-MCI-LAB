@@ -1,3 +1,13 @@
+## Final Prototype
+
+<p align="center">
+  <img src="docs/robot.jpg" width="450">
+</p>
+
+<p align="center">
+  Two-wheeled self-balancing robot with an IR-based line-following extension.
+</p>
+
 # Self-Balancing Robot
 
 ### Microcontrollers and Interfacing — Final Project
@@ -43,25 +53,29 @@ IR-based line following as an additional extension.
 
 ## System Architecture
 
-    Accelerometer         Gyroscope
-          |                   |
-          +---------+---------+
-                    |
-           Complementary Filter
-                    |
-            Estimated Angle
-                    |
-    Target Angle --> Error
-                    |
-              PID Controller
-                    |
-             PWM + Direction
-                    |
-               DC Motors
-                    |
-              Robot Motion
-                    |
-             Sensor Feedback
+```mermaid
+flowchart TD
+    A[Accelerometer] --> C[Complementary Filter]
+    B[Gyroscope] --> C
+    C --> D[Estimated Pitch Angle]
+    R[Reference Angle] --> E[Angle Error]
+    D --> E
+    E --> F[PID Controller]
+    F --> G[Safety and Output Limiting]
+    G --> H[PWM and Direction Control]
+    H --> I[Motor Driver]
+    I --> J[DC Motors]
+    J --> K[Robot Motion]
+    K --> A
+    K --> B
+    T[TIM2 - 100 Hz] -. Control Timing .-> C
+    H --> P[TIM4 - 1 kHz PWM]
+
+    subgraph LFR[Line Following Extension]
+        L[IR Sensor Array] --> M[Digital GPIO Inputs]
+        M --> N[Weighted Line Error]
+    end
+```
 
 ## Working Principle
 
