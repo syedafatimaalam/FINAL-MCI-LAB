@@ -1,13 +1,3 @@
-## Final Prototype
-
-<p align="center">
-  <img src="/docs/Image.jpeg" width="450">
-</p>
-
-<p align="center">
-  Two-wheeled self-balancing robot with an IR-based line-following extension.
-</p>
-
 # Self-Balancing Robot
 
 ### Microcontrollers and Interfacing — Final Project
