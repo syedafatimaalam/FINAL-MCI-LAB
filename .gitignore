@@ -35,3 +35,7 @@ compile_commands.json
 *.log
 *.bak
 *.swp
+
+# Generated STM32 IDE metadata
+/Lab11/.mxproject
+/Lab11/.settings/
