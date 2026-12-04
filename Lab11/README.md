@@ -1,7 +1,7 @@
 ## Final Prototype
 
 <p align="center">
-  <img src="docs/robot.jpg" width="450">
+  <img src="docs/Image.jpeg" width="450">
 </p>
 
 <p align="center">
