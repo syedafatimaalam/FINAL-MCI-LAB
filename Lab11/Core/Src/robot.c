@@ -4,6 +4,7 @@
 #include "angle_estimation.h"
 #include "pid.h"
 #include "motor.h"
+#include "qtr.h"
 #include <math.h>
 
 /* ========================================
@@ -19,9 +20,18 @@
 /* Forward movement configuration */
 
 #define WALK_DELAY_TICKS  200U
-#define WALK_LEAN         8.0f //8
+#define WALK_LEAN         6.0f //6
 #define WALK_RAMP_RATE    2.0f
+#define SPEED_FILTER_TAU  0.30f
+#define SPEED_BRAKE_MAX   2.0f
 #define WALK_SIGN         1.0f
+#define LINE_PERIOD_TICKS 2U
+#define LINE_START_SAMPLES 10U
+#define LINE_START_CENTRE 1.0f
+#define LINE_TURN_SLOW 0.0f
+#define LINE_TURN_MAX 30.0f
+#define LINE_TURN_SIGN 1.0f
+#define MOTOR_PWM_LIMIT 350.0f
 
 /* ========================================
    DEBUG VARIABLES
@@ -36,6 +46,13 @@ volatile float debug_gyro_angle = 0.0f;
 
 volatile float debug_applied_lean = 0.0f;
 volatile float forward_lean = WALK_LEAN;
+/* Signed average motor command: a proxy for effort, NOT wheel speed. */
+volatile float debug_drive_effort = 0.0f;
+volatile float drive_effort_target = 85.0f;
+volatile float drive_effort_gain = 0.0f;
+/* Set to -1 if forward travel produces negative common PWM. */
+volatile int8_t drive_effort_sign = 1;
+volatile float debug_requested_lean = 0.0f;
 
 volatile int16_t debug_pwm = 0;
 volatile uint32_t debug_ticks = 0;
@@ -45,7 +62,12 @@ volatile uint8_t motion_active = 0;
 /* Retained for compatibility with existing robot.h */
 
 volatile float debug_line_error = 0.0f;
-volatile uint8_t line_enabled = 0;
+/* 1 = line mode (wait for centred line); 0 = balance only; 2 = straight walk. */
+volatile uint8_t line_enabled = 0; /* Safe startup: select 2 for continuous straight test. */
+volatile float line_kp = 30.0f, line_kd = 1.8f;
+volatile float debug_turn = 0.0f;
+volatile int16_t debug_left_pwm = 0, debug_right_pwm = 0;
+volatile uint8_t line_armed = 0;
 volatile int16_t forward_pwm = 0;
 
 /* ========================================
@@ -65,6 +87,85 @@ static float drive_lean = 0.0f;
 static uint32_t walk_ticks = 0;
 static uint8_t previous_motion = 0;
 static uint16_t recovery_count = 0;
+static uint8_t line_div = 0, line_prev_valid = 0;
+static uint16_t line_seen_count = 0;
+static float line_prev = 0.0f, line_turn_request = 0.0f;
+
+/* Experimental effort-feedback governor. No encoder speed measurement. */
+static void Motion_Reset(void)
+{
+    debug_drive_effort = 0.0f;
+    debug_requested_lean = 0.0f;
+}
+
+static float Motion_Lean_Request(float scale)
+{
+    float peak = forward_lean;
+    if (!isfinite(peak) || peak <= 0.0f) return 0.0f;
+    if (peak > WALK_LEAN) peak = WALK_LEAN;
+    float target = drive_effort_target;
+    float gain = drive_effort_gain;
+    if (!isfinite(target) || !isfinite(gain) || target <= 0.0f || gain < 0.0f)
+        return 0.0f;
+    if (target > 200.0f) target = 200.0f;
+    if (gain > 0.1f) gain = 0.1f;
+    /* Start with full allowed lean, reduce it as effort rises.
+       Signed feedback permits a limited braking reference. */
+    float requested = peak * scale;
+    float excess = debug_drive_effort - target * scale;
+    if (excess > 0.0f) requested -= gain * excess;
+    if (requested < -SPEED_BRAKE_MAX) requested = -SPEED_BRAKE_MAX;
+    return requested;
+}
+
+static void Line_Reset(void)
+{
+    line_armed = 0;
+    line_seen_count = 0;
+    line_prev_valid = 0;
+    line_turn_request = 0.0f;
+}
+
+static void Line_Update(void)
+{
+    if (++line_div < LINE_PERIOD_TICKS) return;
+    line_div = 0;
+    debug_line_error = QTR_ReadError();
+    if (line_enabled != 1 || !line_detected || debug_fallen || qtr_fault)
+    {
+        Line_Reset();
+        return;
+    }
+    float p = debug_line_error;
+    if (!line_armed)
+    {
+        if (fabsf(p) <= LINE_START_CENTRE)
+        {
+            if (++line_seen_count >= LINE_START_SAMPLES) line_armed = 1;
+        }
+        else line_seen_count = 0;
+    }
+    float d = line_prev_valid ? (p - line_prev) / (DT * LINE_PERIOD_TICKS) : 0.0f;
+    line_prev = p;
+    line_prev_valid = 1;
+    float turn = LINE_TURN_SIGN * (line_kp * p + line_kd * d);
+    if (!isfinite(turn)) turn = 0.0f;
+    if (turn > LINE_TURN_MAX) turn = LINE_TURN_MAX;
+    if (turn < -LINE_TURN_MAX) turn = -LINE_TURN_MAX;
+    line_turn_request = line_armed ? turn : 0.0f;
+}
+
+static int16_t Line_Steering(int16_t balance)
+{
+    if (line_enabled != 1 || !line_armed || !line_detected ||
+        qtr_fault || debug_fallen || !motion_active) return 0;
+    float headroom = MOTOR_PWM_LIMIT - fabsf((float)balance);
+    if (headroom < 0.0f) headroom = 0.0f;
+    float turn = line_turn_request;
+    if (turn > headroom) turn = headroom;
+    if (turn < -headroom) turn = -headroom;
+    return (int16_t)turn;
+}
 
 /* ========================================
    MOTOR COMMAND STATISTICS
@@ -108,11 +209,15 @@ static void Trace_Motor(int16_t balance,
         (uint32_t)(-output) :
         (uint32_t)output;
 
-    Motor_Control(output);
+    int16_t turn = Line_Steering(output);
+    debug_turn = (float)turn;
+    debug_left_pwm = output + turn;
+    debug_right_pwm = output - turn;
+    Motor_Differential(debug_left_pwm, debug_right_pwm);
 
     n++;
 
-    moving += (motion_active != 0);
+    moving += (line_enabled == 1 && line_armed && line_detected);
     fallen += (debug_fallen != 0);
 
     pos += (output > 0);
@@ -127,9 +232,9 @@ static void Trace_Motor(int16_t balance,
 
     mismatch +=
         (__HAL_TIM_GET_COMPARE(&htim4,
-                              TIM_CHANNEL_3) != magnitude ||
+                              TIM_CHANNEL_3) != (uint32_t)fabsf((float)debug_left_pwm) ||
          __HAL_TIM_GET_COMPARE(&htim4,
-                              TIM_CHANNEL_4) != magnitude);
+                              TIM_CHANNEL_4) != (uint32_t)fabsf((float)debug_right_pwm));
 
     sum += output;
     sum_balance += balance;
@@ -166,6 +271,8 @@ static void Trace_Motor(int16_t balance,
 
 static void Reset_Movement(void)
 {
+    Line_Reset();
+    Motion_Reset();
     drive_lean = 0.0f;
     walk_ticks = 0;
 
@@ -250,6 +357,9 @@ void Robot_Init(void)
     debug_ticks = 0;
     debug_fallen = 0;
 
+    /* ADC initialisation takes place before starting the control timer. */
+    if (QTR_Init() != HAL_OK) Error_Handler();
+
     // Start motor PWM only once
     if (Motor_Start() != HAL_OK)
     {
@@ -305,6 +415,7 @@ void Robot_Update(TIM_HandleTypeDef *htim)
     {
         debug_pwm = 0;
 
+        line_enabled = 0;
         Reset_Movement();
         PID_Reset();
 
@@ -325,6 +436,7 @@ void Robot_Update(TIM_HandleTypeDef *htim)
         debug_pwm = 0;
         recovery_count = 0;
 
+        line_enabled = 0;
         Reset_Movement();
         PID_Reset();
 
@@ -355,6 +467,7 @@ void Robot_Update(TIM_HandleTypeDef *htim)
         debug_pwm = 0;
         recovery_count = 0;
 
+        line_enabled = 0;
         Reset_Movement();
         PID_Reset();
 
@@ -381,6 +494,7 @@ void Robot_Update(TIM_HandleTypeDef *htim)
 
     if (debug_fallen)
     {
+        line_enabled = 0;
         Reset_Movement();
         PID_Reset();
 
@@ -413,52 +527,47 @@ void Robot_Update(TIM_HandleTypeDef *htim)
        AUTOMATIC FORWARD MOVEMENT
        ==================================== */
 
-    // Initially balance for two seconds
-    if (walk_ticks < WALK_DELAY_TICKS)
+    Line_Update();
+
+    /* Continuous motion: no fixed-duration pulse or timed return to zero. */
+    uint8_t permitted = (line_enabled == 2U) ||
+        (line_enabled == 1U && line_armed && line_detected && !qtr_fault);
+    float requested = 0.0f;
+    if (!permitted)
     {
-        walk_ticks++;
-        drive_lean = 0.0f;
+        walk_ticks = 0;
+        Motion_Reset();
     }
     else
     {
-        // Requested forward lean
-        float requested = forward_lean;
-
-        if (!isfinite(requested))
+        if (walk_ticks < WALK_DELAY_TICKS) walk_ticks++;
+        /* Average the previous common PWM command, not the steering PWM. */
+        float effort = (drive_effort_sign < 0 ? -1.0f : 1.0f) * (float)debug_pwm;
+        debug_drive_effort += (DT / (SPEED_FILTER_TAU + DT)) *
+                              (effort - debug_drive_effort);
+        if (walk_ticks >= WALK_DELAY_TICKS)
         {
-            requested = 0.0f;
-        }
-
-        // Limit maximum requested lean
-        if (requested > WALK_LEAN)
-        {
-            requested = WALK_LEAN;
-        }
-
-        if (requested < -WALK_LEAN)
-        {
-            requested = -WALK_LEAN;
-        }
-
-        // Gradually change target lean
-        float step = WALK_RAMP_RATE * DT;
-
-        if (drive_lean < requested - step)
-        {
-            drive_lean += step;
-        }
-        else if (drive_lean > requested + step)
-        {
-            drive_lean -= step;
-        }
-        else
-        {
-            drive_lean = requested;
+            float scale = line_enabled == 1U ?
+                1.0f - LINE_TURN_SLOW * fabsf(debug_line_error) : 1.0f;
+            requested = Motion_Lean_Request(scale);
         }
     }
+    if (!isfinite(requested)) requested = 0.0f;
+    if (requested > WALK_LEAN) requested = WALK_LEAN;
+    if (requested < -SPEED_BRAKE_MAX) requested = -SPEED_BRAKE_MAX;
+    debug_requested_lean = requested;
+
+    float step = WALK_RAMP_RATE * DT;
+    if (drive_lean < requested - step)
+        drive_lean += step;
+    else if (drive_lean > requested + step)
+        drive_lean -= step;
+    else
+        drive_lean = requested;
 
     // Movement mode disables stationary PID deadband
-    motion_active = (fabsf(drive_lean) > 0.001f);
+    motion_active = (permitted && walk_ticks >= WALK_DELAY_TICKS) ||
+                    (fabsf(drive_lean) > 0.001f);
 
     // Reset integral only when movement mode changes
     if (motion_active != previous_motion)
@@ -500,6 +609,7 @@ void Robot_Update(TIM_HandleTypeDef *htim)
         control_overruns++;
         debug_pwm = 0;
 
+        line_enabled = 0;
         Reset_Movement();
         PID_Reset();
 

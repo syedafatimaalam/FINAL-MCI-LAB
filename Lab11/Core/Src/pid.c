@@ -3,7 +3,7 @@
 
 #define KP 50.0f
 #define KD 3.2f
-#define KI 1.0f
+#define KI 0.5f
 
 #define DT 0.01f
 
