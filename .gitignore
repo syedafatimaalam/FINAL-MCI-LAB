@@ -1,0 +1,37 @@
+# VS Code generated databases
+browse.vc.db*
+
+# Local Python environments
+.venv/
+__pycache__/
+
+# Generated build folders
+build/
+Build/
+CMakeFiles/
+
+# Compiled output files
+*.o
+*.obj
+*.elf
+*.hex
+*.bin
+*.map
+*.d
+*.su
+
+# Generated CMake files
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+.ninja_deps
+.ninja_log
+
+# Local ZIP backups
+/*.zip
+
+# Temporary files
+*.tmp
+*.log
+*.bak
+*.swp
